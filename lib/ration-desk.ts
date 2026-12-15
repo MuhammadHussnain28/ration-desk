@@ -53,15 +53,26 @@ export type RationDesk = {
   getData(): DeskData;
 };
 
+type DistributionRecord = {
+  slip: string;
+  cnic: string;
+  date: string;
+  month: string;
+  area: Area;
+  packageSize: "small" | "large";
+  package: Record<Item, number>;
+};
+
 type StoredData = {
   families: Family[];
   stock: Record<Item, number>;
-  distributions: unknown[];
+  distributions: DistributionRecord[];
   lastSlipNumber: number;
 };
 
 const CNIC_PATTERN = /^(\d{5})-(\d{7})-(\d)$/;
 const PHONE_PATTERN = /^03\d{9}$/;
+const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const LOW_STOCK_THRESHOLD = 20;
 
 export const PACKAGES = {
@@ -71,6 +82,26 @@ export const PACKAGES = {
 
 function createEmptyStock(): Record<Item, number> {
   return { flour: 0, rice: 0, sugar: 0, oil: 0, daal: 0 };
+}
+
+function isValidDate(value: string): boolean {
+  const match = DATE_PATTERN.exec(value);
+  if (!match) {
+    return false;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return (
+    parsed.getUTCFullYear() === year &&
+    parsed.getUTCMonth() === month - 1 &&
+    parsed.getUTCDate() === day
+  );
+}
+
+function cloneDistribution(record: DistributionRecord): DistributionRecord {
+  return { ...record, package: { ...record.package } };
 }
 
 function loadSavedData(saved?: DeskData): StoredData {
@@ -102,7 +133,7 @@ function loadSavedData(saved?: DeskData): StoredData {
   }
 
   const distributions = Array.isArray(record.distributions)
-    ? [...record.distributions]
+    ? record.distributions.map((d) => cloneDistribution(d))
     : [];
   const lastSlipNumber =
     typeof record.lastSlipNumber === "number" ? record.lastSlipNumber : 0;
@@ -250,8 +281,64 @@ export function createRationDesk(saved?: DeskData): RationDesk {
       return ITEMS.filter((item) => state.stock[item] < LOW_STOCK_THRESHOLD);
     },
 
-    distribute(): Result<{ slip: string; package: Record<Item, number> }> {
-      throw new Error("Not built yet");
+    // Rules R16 to R21: validate date, family, eligibility, monthly limit, stock, then issue slip.
+    distribute(cnic: string, date: string): Result<{ slip: string; package: Record<Item, number> }> {
+      const cleanDate = typeof date === "string" ? date.trim() : "";
+      if (!isValidDate(cleanDate)) {
+        return { ok: false, error: "Date must be a valid date in YYYY-MM-DD format." };
+      }
+
+      const cleanCnic = typeof cnic === "string" ? cnic.trim() : "";
+      const family = state.families.find((f) => f.cnic === cleanCnic);
+      if (!family) {
+        return { ok: false, error: "This CNIC is not registered." };
+      }
+
+      if (family.status === "review") {
+        return {
+          ok: false,
+          error: "This family is under review and cannot receive ration yet.",
+        };
+      }
+      if (family.status !== "eligible") {
+        return { ok: false, error: "This family is not eligible for ration." };
+      }
+
+      const month = cleanDate.slice(0, 7);
+      if (state.distributions.some((d) => d.cnic === cleanCnic && d.month === month)) {
+        return {
+          ok: false,
+          error: `This family has already received ration in ${month}.`,
+        };
+      }
+
+      const packageSize = family.members <= 4 ? "small" : "large";
+      const pkg = { ...PACKAGES[packageSize] };
+      const missing = ITEMS.filter((item) => state.stock[item] < pkg[item]);
+      if (missing.length > 0) {
+        return {
+          ok: false,
+          error: `Not enough stock for: ${missing.join(", ")}.`,
+        };
+      }
+
+      for (const item of ITEMS) {
+        state.stock[item] -= pkg[item];
+      }
+      state.lastSlipNumber += 1;
+      const slip = `SLIP-${String(state.lastSlipNumber).padStart(3, "0")}`;
+
+      state.distributions.push({
+        slip,
+        cnic: cleanCnic,
+        date: cleanDate,
+        month,
+        area: family.area as Area,
+        packageSize,
+        package: { ...pkg },
+      });
+
+      return { ok: true, slip, package: { ...pkg } };
     },
 
     getMonthlyReport(): MonthlyReport {
@@ -262,7 +349,7 @@ export function createRationDesk(saved?: DeskData): RationDesk {
       return {
         families: state.families.map((family) => ({ ...family })),
         stock: { ...state.stock },
-        distributions: [...state.distributions],
+        distributions: state.distributions.map((d) => cloneDistribution(d)),
         lastSlipNumber: state.lastSlipNumber,
       };
     },
