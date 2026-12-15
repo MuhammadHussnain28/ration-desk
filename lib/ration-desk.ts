@@ -62,6 +62,12 @@ type StoredData = {
 
 const CNIC_PATTERN = /^(\d{5})-(\d{7})-(\d)$/;
 const PHONE_PATTERN = /^03\d{9}$/;
+const LOW_STOCK_THRESHOLD = 20;
+
+export const PACKAGES = {
+  small: { flour: 10, rice: 5, sugar: 2, oil: 2, daal: 2 } satisfies Record<Item, number>,
+  large: { flour: 20, rice: 10, sugar: 4, oil: 4, daal: 4 } satisfies Record<Item, number>,
+} as const;
 
 function createEmptyStock(): Record<Item, number> {
   return { flour: 0, rice: 0, sugar: 0, oil: 0, daal: 0 };
@@ -83,7 +89,18 @@ function loadSavedData(saved?: DeskData): StoredData {
   const families = Array.isArray(record.families)
     ? record.families.map((f) => ({ ...f }))
     : [];
-  const stock = { ...createEmptyStock(), ...(record.stock ?? {}) };
+
+  const stock = createEmptyStock();
+  if (record.stock && typeof record.stock === "object") {
+    const savedStock = record.stock as Record<string, unknown>;
+    for (const item of ITEMS) {
+      const value = savedStock[item];
+      if (typeof value === "number" && Number.isInteger(value) && value >= 0) {
+        stock[item] = value;
+      }
+    }
+  }
+
   const distributions = Array.isArray(record.distributions)
     ? [...record.distributions]
     : [];
@@ -203,16 +220,34 @@ export function createRationDesk(saved?: DeskData): RationDesk {
       return found ? { ...found } : undefined;
     },
 
-    addStock(): Result {
-      throw new Error("Not built yet");
+    // Rules R11, R12, R15: add whole positive stock for one of the 5 allowed items.
+    addStock(item: string, quantity: number): Result {
+      const cleanItem = typeof item === "string" ? item.trim() : "";
+      if (!ITEMS.includes(cleanItem as Item)) {
+        return {
+          ok: false,
+          error: `Item must be one of: ${ITEMS.join(", ")}.`,
+        };
+      }
+
+      if (!Number.isInteger(quantity) || quantity <= 0) {
+        return {
+          ok: false,
+          error: "Quantity must be a whole number above 0.",
+        };
+      }
+
+      state.stock[cleanItem as Item] += quantity;
+      return { ok: true };
     },
 
     getStock(): Record<Item, number> {
-      throw new Error("Not built yet");
+      return { ...state.stock };
     },
 
+    // Rule R14: item is running low when below 20.
     getLowStockItems(): Item[] {
-      throw new Error("Not built yet");
+      return ITEMS.filter((item) => state.stock[item] < LOW_STOCK_THRESHOLD);
     },
 
     distribute(): Result<{ slip: string; package: Record<Item, number> }> {

@@ -6,6 +6,7 @@ export default function Home() {
       <nav className="nav">
         <Link href="/">Home</Link>
         <Link href="/families">Families</Link>
+        <Link href="/stock">Stock</Link>
       </nav>
 
       <h1>Ration Desk</h1>
@@ -19,6 +20,9 @@ export default function Home() {
         <ul>
           <li>
             <Link href="/families">Families</Link> — Register families and check eligibility
+          </li>
+          <li>
+            <Link href="/stock">Stock</Link> — Add stock, view low-stock warnings, and check packages
           </li>
         </ul>
       </div>
